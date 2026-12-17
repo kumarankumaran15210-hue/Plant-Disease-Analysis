@@ -76,4 +76,52 @@ while True:
     if key == ord(" "):
         result = analyzer.analyze_roi(roi_preview, save_log=True)
         top3 = result["top3"]
-        top1 = top3[0
+        top1 = top3[0]
+
+        top3_summary = " | ".join(
+            f"#{i+1} {item['label'].replace('___', ': ')} ({item['confidence']:.1f}%)"
+            for i, item in enumerate(top3)
+        )
+
+        if result["status"] == "REJECTED_LOW_CONF":
+            last_disease = f"Low Confidence: {top1['label']} ({top1['confidence']:.1f}%)"
+            last_severity_text = "REJECTED - Move leaf closer or improve lighting"
+            last_pesticide = "Do not spray"
+            last_organic = f"Saved crop to diagnostics_log/{result['logged_image']}"
+            status_color = (0, 165, 255)
+        else:
+            fallback = {
+                "disease": top1["label"].replace("___", " - ").replace("_", " "),
+                "severity": 1,
+                "chemical": "Entry missing in remedies.json",
+                "organic": "Run train.py to regenerate 45-class remedies.json",
+            }
+            info = REMEDY_DB.get(top1["label"], fallback)
+            severity = info["severity"]
+            tag = " [AMBIGUOUS]" if result["status"] == "AMBIGUOUS_MATCH" else ""
+            last_disease = f"{info['disease']} ({top1['confidence']:.1f}%){tag}"
+            last_pesticide = info["chemical"]
+            last_organic = info["organic"]
+
+            if severity == 0:
+                last_severity_text = "HEALTHY - No treatment required"
+                status_color = (0, 255, 0)
+            elif severity == 1:
+                last_severity_text = "MODERATE - Apply organic or preventive treatment"
+                status_color = (0, 255, 255)
+            else:
+                last_severity_text = "SEVERE - Immediate treatment recommended"
+                status_color = (0, 0, 255)
+
+        print(f"[SCAN] {result['status']} | {top3_summary} | Margin: {result['margin']}%")
+
+    elif key == ord("s"):
+        snap_name = os.path.join("diagnostics_log", f"hud_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
+        cv2.imwrite(snap_name, frame)
+        print(f"[SAVED] Full HUD screenshot saved to {snap_name}")
+
+    elif key == ord("q"):
+        break
+
+cap.release()
+cv2.destroyAllWindows()
