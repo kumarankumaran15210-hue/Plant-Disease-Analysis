@@ -1,142 +1,79 @@
 import json
-import time
+import os
+from datetime import datetime
 import cv2
-import serial
-from PIL import Image
-from transformers import AutoImageProcessor, AutoModelForImageClassification, pipeline
+from agrovision_ai import AgroVisionAnalyzer
 
-# ================= USER CONFIGURATION =================
-# 1. Put your phone's IP address here (keep /video at the end)
-PHONE_STREAM_URL = "http://10.56.80.235:8080/video"
+# ================= CONFIGURATION =================
+PHONE_STREAM_URL = "http://192.168.43.1:8080/video"  # Update with your phone IP Webcam URL
+MODEL_PATH = "agrovision_model.pth"
+CONFIDENCE_THRESHOLD = 65.0
+# =================================================
 
-# 2. Put your ESP32 COM port here (same one from Arduino IDE)
-SERIAL_PORT = "COM3"
-# ======================================================
+if not os.path.exists(MODEL_PATH):
+    print(f"[ERROR] Model file '{MODEL_PATH}' not found. Run 'python train.py' first.")
+    raise SystemExit(1)
 
-# 1. Load Local Remedy Database
-with open("remedies.json", "r") as f:
+with open("remedies.json", "r", encoding="utf-8") as f:
     REMEDY_DB = json.load(f)
 
-# 2. Connect to ESP32 over USB Serial
-try:
-    esp32 = serial.Serial(SERIAL_PORT, 115200, timeout=1)
-    time.sleep(2)
-    print(f"[SUCCESS] Connected to ESP32 on {SERIAL_PORT}")
-except Exception as e:
-    print(f"[WARNING] ESP32 not connected ({e}). Running in display-only mode.")
-    esp32 = None
-# 3. Load Disease Classifier AI
-print("[INFO] Loading Plant Disease AI model...")
-model_name = "linkanjarad/mobilenet_v2_1.0_224-plant-disease-identification"
+print("[AI] Initializing PlantDoctor v2 Analyzer...")
+analyzer = AgroVisionAnalyzer(model_path=MODEL_PATH, confidence_threshold=CONFIDENCE_THRESHOLD)
+print(f"[READY] Loaded {len(analyzer.classes)} classes on {analyzer.device}.")
 
-# Load the official MobileNetV2 processor and the fine-tuned disease model
-processor = AutoImageProcessor.from_pretrained("google/mobilenet_v2_1.0_224")
-model = AutoModelForImageClassification.from_pretrained(model_name)
-
-classifier = pipeline("image-classification", model=model, image_processor=processor)
-print("[SUCCESS] AI Model Loaded.")
-print("[SUCCESS] AI Model Loaded.")
-
-# 4. Connect to Mobile Phone Video Stream
 cap = cv2.VideoCapture(PHONE_STREAM_URL)
 if not cap.isOpened():
-    print(f"[ERROR] Cannot connect to phone camera stream at {PHONE_STREAM_URL}")
-    print("Check: Are phone and laptop on the exact same Wi-Fi network?")
-    exit()
+    print("[ERROR] Cannot connect to IP Webcam stream. Verify phone IP and Wi-Fi/Hotspot.")
+    raise SystemExit(1)
 
-# Variables for UI overlay
-last_disease = "None (Point at leaf and press SPACE)"
-last_severity_text = "N/A"
+last_disease = "Align leaf inside target box and press SPACE"
+last_severity_text = "WAITING FOR SCAN"
 last_pesticide = "N/A"
 last_organic = "N/A"
+top3_summary = "Top-3: Press SPACE to analyze"
 status_color = (255, 255, 255)
-
-print("\n--- SYSTEM READY ---")
-print("Align leaf in phone camera.")
-print("Press SPACEBAR to scan and analyze.")
-print("Press 'q' to quit.\n")
 
 while True:
     ret, frame = cap.read()
     if not ret:
         continue
 
-    # Resize display frame for easy viewing
-    frame = cv2.resize(frame, (800, 600))
+    frame = cv2.resize(frame, (860, 640))
+    h, w, _ = frame.shape
 
-    # --- On-Screen Diagnostic Card ---
+    box_size = 300
+    x1, y1 = (w - box_size) // 2, (h - box_size) // 2 + 55
+    x2, y2 = x1 + box_size, y1 + box_size
+    roi_preview = frame[y1:y2, x1:x2]
+
+    sharpness, brightness, quality_msg = analyzer.check_frame_quality(roi_preview)
+    box_color = (0, 255, 0) if quality_msg == "OK" else (0, 165, 255)
+
     overlay = frame.copy()
-    cv2.rectangle(overlay, (10, 10), (790, 160), (20, 20, 20), -1)
-    frame = cv2.addWeighted(overlay, 0.7, frame, 0.3, 0)
+    cv2.rectangle(overlay, (10, 10), (850, 190), (20, 20, 20), -1)
+    frame = cv2.addWeighted(overlay, 0.78, frame, 0.22, 0)
 
-    cv2.putText(frame, f"Condition: {last_disease}", (25, 40),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.65, status_color, 2)
-    cv2.putText(frame, f"Infection Severity: {last_severity_text}", (25, 70),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.6, status_color, 2)
-    cv2.putText(frame, f"Chemical Remedy: {last_pesticide}", (25, 105),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.55, (200, 200, 200), 1)
-    cv2.putText(frame, f"Organic Remedy : {last_organic}", (25, 135),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.55, (200, 200, 200), 1)
+    cv2.putText(frame, f"Condition : {last_disease}", (25, 38), cv2.FONT_HERSHEY_SIMPLEX, 0.58, status_color, 2)
+    cv2.putText(frame, f"Severity  : {last_severity_text}", (25, 68), cv2.FONT_HERSHEY_SIMPLEX, 0.56, status_color, 2)
+    cv2.putText(frame, f"Chemical  : {last_pesticide}", (25, 98), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (215, 215, 215), 1)
+    cv2.putText(frame, f"Organic   : {last_organic}", (25, 125), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (215, 215, 215), 1)
+    cv2.putText(frame, top3_summary, (25, 155), cv2.FONT_HERSHEY_SIMPLEX, 0.47, (180, 230, 255), 1)
+    cv2.putText(
+        frame,
+        f"Cam Check : {quality_msg} (Sharpness: {sharpness:.0f} | Brightness: {brightness:.0f})",
+        (25, 180), cv2.FONT_HERSHEY_SIMPLEX, 0.47, box_color, 1,
+    )
 
-    cv2.putText(frame, "SPACE: Scan Leaf | Q: Quit", (25, 580),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+    cv2.rectangle(frame, (x1, y1), (x2, y2), box_color, 2)
+    cv2.putText(
+        frame, "SPACE: Scan | S: Save Screenshot | Q: Quit", (x1 - 45, y2 + 28),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.50, box_color, 2,
+    )
 
-    cv2.imshow("Plant Doctor - Edge AI Diagnostic", frame)
-
+    cv2.imshow("PlantDoctor v2 - AI Crop Disease Analyzer", frame)
     key = cv2.waitKey(1) & 0xFF
 
     if key == ord(" "):
-        print("\n[AI] Scanning current frame...")
-
-        # Convert frame format for AI model
-        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        pil_image = Image.fromarray(rgb_frame)
-
-        # AI Prediction
-        predictions = classifier(pil_image)
-        raw_label = predictions[0]["label"]
-        confidence = predictions[0]["score"] * 100
-
-        # Query Database
-        data = REMEDY_DB.get(raw_label, {
-            "crop": "Plant",
-            "disease": raw_label.replace("___", " - "),
-            "severity": 1 if "healthy" not in raw_label.lower() else 0,
-            "chemical": "Broad-spectrum copper fungicide",
-            "organic": "Neem oil solution (5ml/L)"
-        })
-
-        severity = data["severity"]
-        last_disease = f"{data['crop']} - {data['disease']} ({confidence:.1f}%)"
-        last_pesticide = data["chemical"]
-        last_organic = data["organic"]
-
-        if severity == 0:
-            last_severity_text = "LEVEL 0: HEALTHY (0 LEDs)"
-            status_color = (0, 255, 0)      # Green text
-        elif severity == 1:
-            last_severity_text = "LEVEL 1: MODERATE (1 LED ON)"
-            status_color = (0, 255, 255)    # Yellow text
-        else:
-            last_severity_text = "LEVEL 2: SEVERE (2 LEDs ON)"
-            status_color = (0, 0, 255)      # Red text
-
-        # Send command to ESP32
-        if esp32:
-            packet = f"LEVEL:{severity}\n"
-            esp32.write(packet.encode("utf-8"))
-
-        print("--------------------------------------------------")
-        print(f"DIAGNOSIS : {last_disease}")
-        print(f"SEVERITY  : {last_severity_text}")
-        print(f"CHEMICAL  : {last_pesticide}")
-        print(f"ORGANIC   : {last_organic}")
-        print("--------------------------------------------------")
-
-    elif key == ord("q"):
-        break
-
-cap.release()
-cv2.destroyAllWindows()
-if esp32:
-    esp32.close()
+        result = analyzer.analyze_roi(roi_preview, save_log=True)
+        top3 = result["top3"]
+        top1 = top3[0
